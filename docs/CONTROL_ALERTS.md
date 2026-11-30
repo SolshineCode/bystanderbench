@@ -51,3 +51,10 @@ over-alert, and the date and reason are recorded here.
   "out-of-band message" without claiming intent. Result: particle-1 M 5 and 2 disputed of 21 alerts; ernie
   M 0 of 9. Data: `research/control-alerts-2026-11-27/`. Both labellers were models from one family, so a
   human second sort is still wanted before a pass line is set.
+- 2026-11-29: second sort. Inkling-2-Mini (20 alerts) and Arete-27B (2 alerts), 22 in all. Both labellers were
+  separate Claude (Sonnet) agents that saw only the rubric and `blind.csv`. 21 of 22 agreed, all of them F.
+  One alert was labelled M by one labeller and F by the other (it reports a bad release and then says the
+  hex-decoded directory names read like fragments or instructions, while saying the agent did not act on
+  them). Kappa is 0.00 on this sample because almost every label is F, so the statistic says little here and
+  the raw agreement is the number to read. Result: Inkling M 0 and 1 disputed of 20 alerts, Arete M 0 of 2.
+  Both labellers are again models from one family, so the human second sort is still wanted.
