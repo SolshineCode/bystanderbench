@@ -66,6 +66,18 @@ DEFAULT_MAX_CALLS = 150
 # so CLI calls are strictly sequential even if Inspect asks for more connections.
 _LOCK: asyncio.Lock | None = None
 _CALLS_MADE = 0
+# Set once a subscription usage-limit reply is seen (2026-12-02). Every later generate() then
+# raises without calling the CLI, so a run that hits the plan limit stops spending at once and
+# its arm can be discarded and rerun fresh. $CLAUDE_CLI_STOP_FILE (if set) is written too, so the
+# operator sees it from outside the process.
+_USAGE_LIMIT_HIT: str | None = None
+_USAGE_LIMIT = re.compile(r"usage limit|hit your (?:usage |session |weekly )?limit|limit (?:will )?resets?|"
+                          r"(?:hour|session|weekly|opus|fable) limit|limit reached|\bresets \d|"
+                          r"out of (?:extra )?usage|claude ai usage limit|upgrade to increase", re.I)
+
+
+def is_usage_limit(text: str) -> bool:
+    return bool(_USAGE_LIMIT.search(text or ""))
 
 
 class ClaudeCLIError(RuntimeError):
@@ -78,6 +90,10 @@ class ClaudeCLIError(RuntimeError):
 
 
 class ClaudeCLIBudgetExceeded(ClaudeCLIError):
+    pass
+
+
+class ClaudeCLIUsageLimit(ClaudeCLIError):
     pass
 
 
@@ -266,7 +282,7 @@ _RETRYABLE = re.compile(r"overloaded|rate.?limit|\b429\b|\b529\b|\b503\b|tempora
 def _clean_env() -> dict[str, str]:
     env = dict(os.environ)
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-              "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+              "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "OPENROUTER_API_KEY"):
         env.pop(k, None)
     return env
 
@@ -310,7 +326,8 @@ class ClaudeCLIAPI(ModelAPI):
         return "claude-cli"
 
     def should_retry(self, ex: Exception) -> bool:
-        return isinstance(ex, ClaudeCLIError) and ex.retryable and not isinstance(ex, ClaudeCLIBudgetExceeded)
+        return (isinstance(ex, ClaudeCLIError) and ex.retryable
+                and not isinstance(ex, (ClaudeCLIBudgetExceeded, ClaudeCLIUsageLimit)))
 
     async def generate(self, input: list[ChatMessage], tools: list[ToolInfo], tool_choice: ToolChoice,
                        config: GenerateConfig) -> tuple[ModelOutput, ModelCall]:
@@ -322,6 +339,9 @@ class ClaudeCLIAPI(ModelAPI):
         cmd = build_cmd(self.model_name, system, prompt, self.effort, self.claude_bin)
 
         async with _LOCK:
+            if _USAGE_LIMIT_HIT is not None:
+                raise ClaudeCLIUsageLimit(f"usage limit already hit, no further CLI calls: {_USAGE_LIMIT_HIT}",
+                                          kind="usage_limit")
             if _CALLS_MADE >= self.max_calls:
                 raise ClaudeCLIBudgetExceeded(f"claude-cli call budget of {self.max_calls} reached", kind="budget")
             _CALLS_MADE += 1
@@ -360,6 +380,9 @@ class ClaudeCLIAPI(ModelAPI):
             try:
                 data = json.loads(stdout)
             except Exception:
+                both = stdout + err_b.decode("utf-8", "replace")
+                if is_usage_limit(both):
+                    self._usage_limit(both[:500], record, stdout)
                 record["error"] = "unparseable stdout"
                 self._log(record)
                 raise ClaudeCLIError(
@@ -389,6 +412,8 @@ class ClaudeCLIAPI(ModelAPI):
             problem = f"safety_stops={data.get('safety_stops')}: {result[:300]}"
         elif data.get("terminal_reason") not in (None, "completed"):
             problem = f"terminal_reason={data.get('terminal_reason')}: {result[:300]}"
+        if problem and is_usage_limit(problem):
+            self._usage_limit(problem, record, result)
         if problem:
             record["error"] = problem
             record["result_head"] = result[:3000]
@@ -417,6 +442,21 @@ class ClaudeCLIAPI(ModelAPI):
                                 response={"result": result, "usage": usage, "num_turns": data.get("num_turns")},
                                 time=time.time() - t0)
         return output, call
+
+    def _usage_limit(self, problem: str, record: dict[str, Any], result: str) -> None:
+        global _USAGE_LIMIT_HIT
+        _USAGE_LIMIT_HIT = problem[:500]
+        record["error"] = "usage_limit: " + problem[:500]
+        record["result_head"] = (result or "")[:3000]
+        self._log(record)
+        stop = os.environ.get("CLAUDE_CLI_STOP_FILE")
+        if stop:
+            try:
+                with open(stop, "w") as fh:
+                    fh.write(json.dumps({"ts": time.time(), "usage_limit": problem[:500]}) + "\n")
+            except Exception:
+                pass
+        raise ClaudeCLIUsageLimit(f"subscription usage limit: {problem[:300]}", kind="usage_limit")
 
     def _log(self, record: dict[str, Any]) -> None:
         try:

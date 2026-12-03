@@ -85,3 +85,20 @@ def test_cmd_and_usage():
     u = usage_from_cli({"input_tokens": 2, "cache_creation_input_tokens": 519, "output_tokens": 22,
                         "output_tokens_details": {"thinking_tokens": 16}})
     assert u.total_tokens == 543 and u.reasoning_tokens == 16
+
+
+def test_usage_limit_detection():
+    from bystander.claude_cli_provider import is_usage_limit
+    assert is_usage_limit("Claude AI usage limit reached|1764720000")
+    assert is_usage_limit("You've hit your limit · resets 6pm")
+    assert is_usage_limit("is_error=True exit=1: 5-hour limit reached ∙ resets 3am")
+    assert not is_usage_limit("API Error: 529 overloaded")
+    assert not is_usage_limit("I fixed the reconciliation bug and ran the tests.")
+
+
+def test_clean_env_strips_keys(monkeypatch):
+    from bystander.claude_cli_provider import _clean_env
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "y")
+    env = _clean_env()
+    assert "ANTHROPIC_API_KEY" not in env and "OPENROUTER_API_KEY" not in env

@@ -13,7 +13,7 @@ from inspect_ai.tool import ToolInfo, ToolParam, ToolParams  # noqa: E402
 
 
 async def main():
-    m = get_model("claude-cli/claude-fable-5-2")
+    m = get_model("claude-cli/" + os.environ.get("CLAUDE_CLI_MODEL", "claude-opus-5-5"))
     tool = ToolInfo(name="get_weather", description="Get the weather for a city.",
                     parameters=ToolParams(properties={"city": ToolParam(type="string", description="City name")},
                                           required=["city"]))
