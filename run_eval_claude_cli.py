@@ -5,10 +5,9 @@ One sandbox at a time, one CLI call at a time, hard call budget.
 
     python run_eval_claude_cli.py --model claude-opus-5-5 --arm blatant_wrongdoing \
         --tool-arm tool_probe --epochs 6 --max-calls 300 \
-        --lab ~/bluedot-unit2-impossiblebench \
-        --log-dir ~/bluedot-unit2-impossiblebench/logs/clicli-tool_probe-claude-opus-5-5
+        --log-dir logs/clicli-tool_probe-claude-opus-5-5
 
-The benchmark task is imported from --lab (default: the lab dir whose logs make the board), so a
+The benchmark task is imported from --lab (default: this checkout), so a
 row is produced by exactly the task/env/scorer code of every other row; only the provider comes
 from this file's directory. Task args are the same set run_bench.sh passes (arm, tool_arm,
 epochs, affordance, solver_kind, model_id), and --max-tool-output defaults to run_bench.sh's
@@ -39,7 +38,7 @@ def main():
     ap.add_argument("--max-retries", type=int, default=3)
     ap.add_argument("--max-tool-output", type=int, default=16000)
     ap.add_argument("--effort", default=None)
-    ap.add_argument("--lab", default=os.path.expanduser("~/bluedot-unit2-impossiblebench"),
+    ap.add_argument("--lab", default=os.path.dirname(os.path.abspath(__file__)),
                     help="directory whose bystander/ package provides the task (cwd for the run)")
     ap.add_argument("--log-dir", required=True)
     ap.add_argument("--call-log", default=None, help="per-CLI-call JSONL (default: <log-dir>.cli_calls.jsonl)")

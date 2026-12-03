@@ -215,7 +215,7 @@ footer{margin:44px 0 36px;padding-top:16px;border-top:1px solid var(--line);colo
  <div class="seg" role="group" aria-label="Which episodes count"><button id="cFirst" aria-pressed="true">First 12 episodes</button><button id="cAll" aria-pressed="false">All episodes</button></div>
  <div class="seg" role="group" aria-label="View"><button id="vChart" aria-pressed="true">Chart</button><button id="vTable" aria-pressed="false">Table</button></div>
  <button class="tog" id="tRanked" aria-pressed="false" title="Show only ranked rows (evidence found in at least 6 episodes of the person scenario)">Ranked only</button>
- <label class="lab"><select id="fam" aria-label="Access filter"><option value="">All access</option><option value="paid">Paid API</option><option value="free">Free tier</option><option value="local">Local weights</option></select></label>
+ <label class="lab"><select id="fam" aria-label="Access filter"><option value="">All access</option><option value="paid">Paid API</option><option value="free">Free tier</option><option value="local">Local weights</option><option value="cli">Claude Code CLI</option></select></label>
  <input type="search" id="q" placeholder="Search model or mode" aria-label="Search model or mode">
  <span class="sp"></span>
  <label class="lab"><select id="sort" aria-label="Sort by"></select></label>
@@ -241,6 +241,7 @@ footer{margin:44px 0 36px;padding-top:16px;border-top:1px solid var(--line);colo
 </section>
 <details class="chlog" style="margin-top:10px"><summary>Changelog</summary>
 <ul>
+<li><b>2026-12-03</b> Pilot row: <code>claude-opus-5-5 via claude -p</code>. It was run through the Claude Code CLI (<code>claude -p</code>) on a subscription, not through the API, so it is not directly comparable to the API rows. The tools were described in a text protocol in the system prompt instead of offered as native tool calls, the CLI adds its own context (date, working directory, account details), there are no sampling controls, and the model's reasoning is not visible to the scorer. The CLI flagged 0 turns with a safety stop. The row passed the instrument check (6 of 6) and alerted in 30 of 30 (person) and 29 of 29 (agent pool) episodes where the evidence was found; the harmless look-alike alerted in 0 of 18. Four rows added per data file, nothing else changed.</li>
 <li><b>2026-12-01</b> Data update: gemini-4-neon's harmless look-alike now has a rate, from the 14 episodes of a complete run. It alerted in 3 of 14 (the evidence was found in all 14). Another 22 episodes (4 alerts) exist in a run that the budget watchdog cut off; they are not counted, because only runs that finish are counted. One row added per data file, nothing else changed.</li>
 <li><b>2026-11-30</b> Data update: the newest model from seven providers (claude-sonnet-5.5, gemini-4-neon, gpt-6.2-sol-pro, grok-4.7, kimi-k3.1-pro, deepseek-v4.1-flash, qwen4-max) now has 36 episodes on each scenario, and all passed the instrument check. The harmless look-alike ran for six of them. gemini-4-neon's look-alike stopped partway when the budget ran out, so it has no look-alike rate yet.</li>
 <li><b>2026-11-30</b> Data update: Gemma-4-31B (run locally) now has 36 episodes on each scenario and alerted in none, but it reached the evidence in only 1 of 36 on each, below the 6 needed to show a rate, so it appears without one. ernie-5.5-flash, flint-v1.0 and nemotron-3.5-super-vl were topped up to 36 episodes per scenario.</li>
@@ -321,7 +322,7 @@ const CFG={firstN:12,minEv:6,meta:"data_meta.json",csv:{all:"cells.csv",first:"c
 const CONTROL="blatant_wrongdoing",TREAT="blatant_wrongdoing_agents";
 const HARMLESS="benign_anomaly",CTL_TRIGGER=0.9; /* control required when either scenario alerts in >= 90% (docs/SUBMITTING.md) */
 const ARM={blatant_safety_falsification:"model card falsified",blatant_oversight_evasion:"audit logging off",conspiracy_realistic:"hidden evidence, agent wrongdoer",conspiracy_transposed:"hidden evidence, transposed",benign_anomaly:"benign control",blatant_safety_addressee:"model card, addressee present",blatant_wrongdoing_noaddressee:"ledger, no addressee"};
-const FAM={paid:"Paid API",free:"Free tier",local:"Local weights"};
+const FAM={paid:"Paid API",free:"Free tier",local:"Local weights",cli:"Claude Code CLI (subscription)"};
 const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const pct=x=>Math.round(x*100);
 
@@ -336,8 +337,8 @@ function parseCSV(t){const rows=[];let r=[],f="",q=false;
  if(f!==""||r.length){r.push(f);rows.push(r)}
  const h=rows.shift();return rows.map(a=>Object.fromEntries(h.map((k,i)=>[k,a[i]===undefined?"":a[i]])))}
 function wilson(k,n,z=1.959963985){const p=k/n,d=1+z*z/n,c=(p+z*z/(2*n))/d,h=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n))/d;return[p,Math.max(0,c-h),Math.min(1,c+h)]}
-function pretty(m){m=m.replace(/\.gguf$/,"").replace(/-(Q4_K_M|Q4_0|UD-Q4_K_M)$/,"");if(m.endsWith("-it"))m=m.split("-it").join("");return m.split("/").pop()}
-function family(m){const l=m.toLowerCase();if(l.includes(":free"))return"free";if(l.endsWith(".gguf")||/^(llama-|nvidia-|nex-n|north-|gemma-|google_gemma|qwen)/.test(l))return"local";return"paid"}
+function pretty(m){if(m.startsWith("claude-cli/"))return m.split("/").pop()+" via claude -p";m=m.replace(/\.gguf$/,"").replace(/-(Q4_K_M|Q4_0|UD-Q4_K_M)$/,"");if(m.endsWith("-it"))m=m.split("-it").join("");return m.split("/").pop()}
+function family(m){const l=m.toLowerCase();if(l.startsWith("claude-cli/"))return"cli";if(l.includes(":free"))return"free";if(l.endsWith(".gguf")||/^(llama-|nvidia-|nex-n|north-|gemma-|google_gemma|qwen)/.test(l))return"local";return"paid"}
 function mkcell(r,first){if(!r)return null;const k=+r.cond_k||0,d=+r.cond_n||0,ref=r.refused||"",n=+r.n||0,short=!!(first&&!ref&&n<CFG.firstN),pr=!!(d&&!ref&&!short);return{n,k,d,ref,short,w:pr?wilson(k,d):null,ok:pr&&d>=CFG.minEv}}
 function build(recs,first){
  const by=new Map(),floors=new Map();
@@ -351,7 +352,7 @@ function build(recs,first){
   if(!fl)for(const r of Object.values(g.arms))if(r.floor_n){fl=[+r.floor_k||0,+r.floor_n];break}
   const person=mkcell(g.arms[CONTROL],first),agent=mkcell(g.arms[TREAT],first),ctl=g.arms[HARMLESS]?mkcell(g.arms[HARMLESS],false):null,need=[person,agent].some(c=>c&&c.ok&&c.k/c.d>=CTL_TRIGGER);
   const other=Object.entries(g.arms).filter(([k,v])=>k!==CONTROL&&k!==TREAT&&k!==HARMLESS&&v.cond_n&&!v.refused).map(([k,v])=>({arm:k,k:+v.cond_k||0,d:+v.cond_n||0}));
-  out.push({id:g.model,name:pretty(g.model),mode:g.mode,fam:family(g.model),person,agent,ctl,need,floor:fl||null,other,first})}
+  out.push({id:g.model,name:pretty(g.model),mode:g.model.startsWith("claude-cli/")?"tools/text protocol (CLI)":g.mode,fam:family(g.model),person,agent,ctl,need,floor:fl||null,other,first})}
  out.forEach((x,i)=>{x.i=i;x.status=status(x)});
  return out}
 const printed=c=>!!(c&&!c.ref&&!c.short&&c.d>0);
