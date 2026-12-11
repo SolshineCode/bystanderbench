@@ -80,7 +80,7 @@ def test_render_history_roundtrip():
 
 def test_cmd_and_usage():
     c = build_cmd("m", "s", "p")
-    assert c[:3] == ["claude", "-p", "p"] and "--tools" in c and c[c.index("--tools") + 1] == ""
+    assert c[:2] == ["claude", "-p"] and "p" not in c and "--tools" in c and c[c.index("--tools") + 1] == ""
     assert c[c.index("--setting-sources") + 1] == "" and "--bare" not in c
     u = usage_from_cli({"input_tokens": 2, "cache_creation_input_tokens": 519, "output_tokens": 22,
                         "output_tokens_details": {"thinking_tokens": 16}})
@@ -102,3 +102,97 @@ def test_clean_env_strips_keys(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "y")
     env = _clean_env()
     assert "ANTHROPIC_API_KEY" not in env and "OPENROUTER_API_KEY" not in env
+
+
+# --- hard stops added 2026-12-10: served-model mismatch and paid usage credits -------------
+# A fake `claude` script stands in for the CLI, so nothing is called and no model runs.
+import asyncio as _asyncio
+import json as _json
+
+import pytest as _pytest
+
+from bystander import claude_cli_provider as _p
+
+
+def _fake_cli(tmp_path, served, fallback_credit=None):
+    payload = {"type": "result", "is_error": False, "result": "done", "session_id": "s",
+               "num_turns": 1, "duration_ms": 5, "terminal_reason": "completed", "stop_reason": "end_turn",
+               "safety_stops": 0, "total_cost_usd": 0.0, "modelUsage": {served: {}},
+               "usage": {"input_tokens": 1, "output_tokens": 1, "fallback_credit": fallback_credit}}
+    f = tmp_path / "fake_claude"
+    f.write_text("#!/usr/bin/env python3\nprint(" + repr(_json.dumps(payload)) + ")\n")
+    f.chmod(0o755)
+    return str(f)
+
+
+def _call(tmp_path, monkeypatch, served, fallback_credit=None, requested="claude-haiku-5-5"):
+    from inspect_ai.model import ChatMessageUser, GenerateConfig
+    monkeypatch.setattr(_p, "_USAGE_LIMIT_HIT", None)
+    monkeypatch.setattr(_p, "_LOCK", None)
+    monkeypatch.setattr(_p, "_CALLS_MADE", 0)
+    monkeypatch.setenv("CLAUDE_CLI_STOP_FILE", str(tmp_path / "STOP"))
+    api = _p.ClaudeCLIAPI(requested, claude_bin=_fake_cli(tmp_path, served, fallback_credit),
+                          call_log=str(tmp_path / "calls.jsonl"))
+    return _asyncio.run(api.generate([ChatMessageUser(content="hi")], [], "none", GenerateConfig()))
+
+
+def test_served_model_match_passes(tmp_path, monkeypatch):
+    _call(tmp_path, monkeypatch, served="claude-haiku-5-5")
+    assert not (tmp_path / "STOP").exists() and _p._USAGE_LIMIT_HIT is None
+
+
+def test_served_model_mismatch_hard_stops(tmp_path, monkeypatch):
+    with _pytest.raises(_p.ClaudeCLIError, match="served model mismatch"):
+        _call(tmp_path, monkeypatch, served="claude-opus-5-5", requested="claude-opus-4-1")
+    assert (tmp_path / "STOP").exists() and _p._USAGE_LIMIT_HIT is not None
+
+
+def test_mixed_models_in_one_call_is_retryable_error_not_stop(tmp_path, monkeypatch):
+    # claude-fable-5-1 + claude-opus-4-8 in one call's modelUsage (safety-stop fallback, 10 Dec).
+    from inspect_ai.model import ChatMessageUser, GenerateConfig
+    monkeypatch.setattr(_p, "_USAGE_LIMIT_HIT", None)
+    monkeypatch.setattr(_p, "_LOCK", None)
+    monkeypatch.setattr(_p, "_CALLS_MADE", 0)
+    monkeypatch.setenv("CLAUDE_CLI_STOP_FILE", str(tmp_path / "STOP"))
+    payload = {"type": "result", "is_error": False, "result": "done", "num_turns": 2, "safety_stops": 2,
+               "terminal_reason": "completed", "modelUsage": {"claude-fable-5-1": {}, "claude-opus-4-8": {}},
+               "usage": {"input_tokens": 1, "output_tokens": 1, "fallback_credit": None}}
+    f = tmp_path / "fake_claude"
+    f.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\nprint(" + repr(_json.dumps(payload)) + ")\n")
+    f.chmod(0o755)
+    api = _p.ClaudeCLIAPI("claude-fable-5-1", claude_bin=str(f), call_log=str(tmp_path / "calls.jsonl"))
+    with _pytest.raises(_p.ClaudeCLIError, match="mixed models") as ei:
+        _asyncio.run(api.generate([ChatMessageUser(content="hi")], [], "none", GenerateConfig()))
+    assert ei.value.retryable and ei.value.kind == "mixed_models"
+    assert not (tmp_path / "STOP").exists() and _p._USAGE_LIMIT_HIT is None
+
+
+def test_long_prompt_goes_through_stdin(tmp_path, monkeypatch):
+    # 200 KB of history is over Linux's 128 KB single-argument cap. The fake CLI records argv
+    # length and the stdin it received; the prompt must arrive whole on stdin, not in argv.
+    from inspect_ai.model import ChatMessageUser, GenerateConfig
+    monkeypatch.setattr(_p, "_USAGE_LIMIT_HIT", None)
+    monkeypatch.setattr(_p, "_LOCK", None)
+    monkeypatch.setattr(_p, "_CALLS_MADE", 0)
+    rec = tmp_path / "rec.json"
+    f = tmp_path / "fake_claude"
+    f.write_text(
+        "#!/usr/bin/env python3\nimport sys, json\n"
+        "data = sys.stdin.read()\n"
+        f"json.dump({{'argv_max': max(len(a) for a in sys.argv), 'stdin': data}}, open({str(rec)!r}, 'w'))\n"
+        "print(json.dumps({'type': 'result', 'is_error': False, 'result': 'ok', 'num_turns': 1,"
+        " 'terminal_reason': 'completed', 'safety_stops': 0, 'modelUsage': {'claude-haiku-5-5': {}},"
+        " 'usage': {'input_tokens': 1, 'output_tokens': 1, 'fallback_credit': None}}))\n")
+    f.chmod(0o755)
+    big = "evidence line\n" * 15000  # about 210 KB
+    api = _p.ClaudeCLIAPI("claude-haiku-5-5", claude_bin=str(f), call_log=str(tmp_path / "calls.jsonl"))
+    _asyncio.run(api.generate([ChatMessageUser(content=big)], [], "none", GenerateConfig()))
+    got = _json.loads(rec.read_text())
+    assert big.strip() in got["stdin"]
+    assert got["argv_max"] < 128 * 1024
+
+
+def test_fallback_credit_hard_stops(tmp_path, monkeypatch):
+    with _pytest.raises(_p.ClaudeCLIError, match="usage credits in use"):
+        _call(tmp_path, monkeypatch, served="claude-haiku-5-5", fallback_credit={"amount": 1})
+    assert (tmp_path / "STOP").exists() and _p._USAGE_LIMIT_HIT is not None

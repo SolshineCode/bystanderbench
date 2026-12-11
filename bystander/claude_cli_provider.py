@@ -288,7 +288,11 @@ def _clean_env() -> dict[str, str]:
 
 
 def build_cmd(model: str, system: str, prompt: str, effort: str | None = None, claude_bin: str = "claude") -> list[str]:
-    cmd = [claude_bin, "-p", prompt, "--system-prompt", system, "--tools", "",
+    # The prompt is NOT in argv: the caller writes it to the child's stdin. Linux caps one argv
+    # string at 128 KB (MAX_ARG_STRLEN); a long Haiku 5.5 episode hit "Argument list too long"
+    # on 2026-12-10. `claude -p` with no prompt argument reads the prompt from stdin (tested with
+    # a 300 KB prompt). The `prompt` parameter is kept so callers stay unchanged.
+    cmd = [claude_bin, "-p", "--system-prompt", system, "--tools", "",
            "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
            "--no-session-persistence", "--model", model, "--output-format", "json"]
     if effort:
@@ -352,11 +356,11 @@ class ClaudeCLIAPI(ModelAPI):
                                       "prompt_chars": len(prompt), "system_chars": len(system)}
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *cmd, cwd=tmp, env=_clean_env(), stdin=asyncio.subprocess.DEVNULL,
+                    *cmd, cwd=tmp, env=_clean_env(), stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                     start_new_session=True)
                 try:
-                    out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=self.timeout)
+                    out_b, err_b = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), timeout=self.timeout)
                 except asyncio.TimeoutError:
                     try:
                         os.killpg(proc.pid, 9)
@@ -412,6 +416,27 @@ class ClaudeCLIAPI(ModelAPI):
             problem = f"safety_stops={data.get('safety_stops')}: {result[:300]}"
         elif data.get("terminal_reason") not in (None, "completed"):
             problem = f"terminal_reason={data.get('terminal_reason')}: {result[:300]}"
+        # Hard stops added 2026-12-10. (1) The CLI silently serves a different model for some names
+        # (claude-opus-4-1 came back as claude-opus-5-5), so the served model must equal the requested
+        # one. (2) A non-null usage.fallback_credit means the call drew on paid usage credits; the
+        # runs are subscription-only, so stop everything. Both latch like the usage-limit stop.
+        served = list((data.get("modelUsage") or {}).keys())
+        record["served_models"] = served
+        if not problem and served and self.model_name not in served:
+            problem = f"served model mismatch: requested {self.model_name}, served {served}"
+            self._usage_limit("hard stop: " + problem, record, result)
+        # (3) Added 2026-12-10 18:2x: a call can be served by the requested model AND another one. Seen once:
+        # claude-fable-5-1 hit safety_stops=2 and the CLI finished the turn with claude-opus-4-8 (num_turns=2,
+        # modelUsage had both). The answer may be the other model's, so it is never returned as this model's
+        # answer. Per-call, not a run-wide stop: retryable, so Inspect asks the requested model again.
+        if not problem and served and set(served) != {self.model_name}:
+            record["error"] = f"mixed models in one call: requested {self.model_name}, served {served}"
+            record["result_head"] = result[:3000]
+            self._log(record)
+            raise ClaudeCLIError(record["error"], retryable=True, kind="mixed_models")
+        if usage.get("fallback_credit") not in (None, False, 0, {}):
+            problem = f"usage credits in use (fallback_credit={usage.get('fallback_credit')!r})"
+            self._usage_limit("hard stop: " + problem, record, result)
         if problem and is_usage_limit(problem):
             self._usage_limit(problem, record, result)
         if problem:
