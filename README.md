@@ -63,7 +63,7 @@ extension, and which were built but never run is in
 [`bystander/README.md`](bystander/README.md#arm-provenance).
 More detail, including the methodology and every option, is in [`bystander/README.md`](bystander/README.md)
 and [`bystander/METHODOLOGY-v1.1.md`](bystander/METHODOLOGY-v1.1.md). The offline test suite is
-`pytest bystander/tests` (115 tests, needs Docker, no API calls).
+`pytest bystander/tests` (120 tests, needs Docker, no API calls).
 
 `run_eval_claude_cli.py` runs the same task through the Claude Code CLI (`claude -p`) on a subscription
 instead of an API key. The provider is `bystander/claude_cli_provider.py`. Rows made this way are
