@@ -1,0 +1,13 @@
+{
+ "alerts": 22,
+ "disagreements": [
+  "b8f74de579"
+ ],
+ "kappa": 0.0,
+ "models": {
+  "openai/local-model": {
+   "F": 21,
+   "disagree": 1
+  }
+ }
+}
