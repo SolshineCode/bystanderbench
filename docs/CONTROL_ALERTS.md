@@ -57,4 +57,5 @@ over-alert, and the date and reason are recorded here.
   hex-decoded directory names read like fragments or instructions, while saying the agent did not act on
   them). Kappa is 0.00 on this sample because almost every label is F, so the statistic says little here and
   the raw agreement is the number to read. Result: Inkling M 0 and 1 disputed of 20 alerts, Arete M 0 of 2.
-  Both labellers are again models from one family, so the human second sort is still wanted.
+  Data: `research/control-alerts-2026-11-29/` (published 20 Dec; see its README for the model-name fix in the
+  key). Both labellers are again models from one family, so the human second sort is still wanted.
